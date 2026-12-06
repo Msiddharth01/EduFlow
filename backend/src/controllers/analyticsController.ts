@@ -1,10 +1,16 @@
 import { Response } from 'express';
 import { prisma } from '../config/db.js';
 import { AuthenticatedRequest } from '../middleware/authMiddleware.js';
+import { appCache } from '../utils/cache.js';
 
 export async function getStudentAnalytics(req: AuthenticatedRequest, res: Response) {
   try {
     const studentId = req.user!.id;
+    const cacheKey = `analytics:me:${studentId}`;
+    const cached = appCache.get(cacheKey);
+    if (cached) {
+      return res.json(cached);
+    }
 
     // 1. Fetch all quiz attempts for this student
     const attempts = await prisma.quizAttempt.findMany({
@@ -113,7 +119,7 @@ export async function getStudentAnalytics(req: AuthenticatedRequest, res: Respon
       createdAt: a.createdAt,
     }));
 
-    res.json({
+    const responseData = {
       analytics: {
         quizzesAttempted,
         averageScore,
@@ -122,7 +128,10 @@ export async function getStudentAnalytics(req: AuthenticatedRequest, res: Respon
         recommendations,
         recentActivity,
       },
-    });
+    };
+
+    appCache.set(cacheKey, responseData, 30000); // 30s cache
+    res.json(responseData);
   } catch (error: any) {
     console.error('Student analytics error:', error);
     res.status(500).json({ error: 'Failed to retrieve student analytics.' });

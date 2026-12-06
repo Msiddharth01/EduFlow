@@ -15,6 +15,7 @@ import {
   ArrowRight,
   Maximize2,
 } from 'lucide-react';
+import TutorMarkdownMessage from '@/components/TutorMarkdownMessage';
 
 export default function StandaloneTutorPage() {
   const { user, isLoading } = useAuth();
@@ -159,7 +160,11 @@ export default function StandaloneTutorPage() {
                       : undefined
                   }
                 >
-                  <div className="whitespace-pre-wrap">{m.content}</div>
+                  {m.role === 'assistant' ? (
+                    <TutorMarkdownMessage content={m.content} />
+                  ) : (
+                    <div className="whitespace-pre-wrap">{m.content}</div>
+                  )}
 
                   {m.citations && m.citations.length > 0 && (
                     <div className="mt-3.5 pt-3 border-t space-y-2" style={{ borderColor: 'var(--border-color)' }}>

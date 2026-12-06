@@ -1,6 +1,7 @@
 import { Response } from 'express';
 import { prisma } from '../config/db.js';
 import { AuthenticatedRequest } from '../middleware/authMiddleware.js';
+import { appCache } from '../utils/cache.js';
 
 /**
  * Get aggregated teacher dashboard metrics, courses, student performance, weak topics, and quiz analytics
@@ -8,6 +9,11 @@ import { AuthenticatedRequest } from '../middleware/authMiddleware.js';
 export async function getTeacherDashboard(req: AuthenticatedRequest, res: Response) {
   try {
     const teacherId = req.user!.id;
+    const cacheKey = `teacher:dashboard:${teacherId}`;
+    const cached = appCache.get(cacheKey);
+    if (cached) {
+      return res.json(cached);
+    }
 
     // Find all courses where this user is enrolled as PROFESSOR or ADMIN
     const teacherEnrollments = await prisma.enrollment.findMany({
@@ -38,7 +44,6 @@ export async function getTeacherDashboard(req: AuthenticatedRequest, res: Respon
                 attempts: {
                   include: {
                     student: { select: { id: true, name: true, email: true, profileImage: true } },
-                    answers: true,
                   },
                 },
                 _count: { select: { questions: true, attempts: true } },
@@ -362,7 +367,7 @@ export async function getTeacherDashboard(req: AuthenticatedRequest, res: Respon
       })
     );
 
-    res.json({
+    const dashboardData = {
       summary: {
         totalStudents,
         averageQuizScore,
@@ -376,7 +381,10 @@ export async function getTeacherDashboard(req: AuthenticatedRequest, res: Respon
       students: studentsList,
       weakTopics,
       quizzes: quizzesAnalytics,
-    });
+    };
+
+    appCache.set(cacheKey, dashboardData, 30000); // 30s cache
+    res.json(dashboardData);
   } catch (error: any) {
     console.error('[TeacherController] Dashboard error:', error);
     res.status(500).json({ error: 'Failed to fetch teacher dashboard data.' });
@@ -622,6 +630,12 @@ export async function getCourseTeacherAnalytics(req: AuthenticatedRequest, res: 
     const courseId = req.params.courseId as string;
     const teacherId = req.user!.id;
 
+    const cacheKey = `teacher:course-analytics:${courseId}:${teacherId}`;
+    const cached = appCache.get(cacheKey);
+    if (cached) {
+      return res.json(cached);
+    }
+
     // Check teacher authorization for this course
     const teacherEnrollment = await prisma.enrollment.findUnique({
       where: {
@@ -736,7 +750,7 @@ export async function getCourseTeacherAnalytics(req: AuthenticatedRequest, res: 
       })
     );
 
-    res.json({
+    const responseData = {
       course: {
         id: course.id,
         code: course.code,
@@ -764,7 +778,9 @@ export async function getCourseTeacherAnalytics(req: AuthenticatedRequest, res: 
         materialFileName: q.material?.fileName || null,
       })),
       questionAnalytics: questionAnalytics.sort((a, b) => a.successRate - b.successRate),
-    });
+    };
+    appCache.set(cacheKey, responseData, 30000);
+    res.json(responseData);
   } catch (error: any) {
     console.error('[TeacherController] Course analytics error:', error);
     res.status(500).json({ error: 'Failed to retrieve course teacher analytics.' });

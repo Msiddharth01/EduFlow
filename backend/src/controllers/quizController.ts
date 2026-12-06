@@ -11,6 +11,7 @@ import {
   notifyCourseProfessors,
 } from '../services/notificationService.js';
 import { NotificationType } from '@prisma/client';
+import { appCache } from '../utils/cache.js';
 
 /**
  * List all quizzes for a course, including material linkage, generation status, and student attempts
@@ -20,6 +21,12 @@ export async function listQuizzes(req: AuthenticatedRequest, res: Response) {
     const courseId = req.params.courseId as string;
     const materialId = req.query.materialId as string | undefined;
     const userId = req.user!.id;
+
+    const cacheKey = `quizzes:list:${courseId}:${userId}:${materialId || 'all'}`;
+    const cached = appCache.get(cacheKey);
+    if (cached) {
+      return res.json(cached);
+    }
 
     // Check course enrollment or admin
     const enrollment = await prisma.enrollment.findUnique({
@@ -76,7 +83,9 @@ export async function listQuizzes(req: AuthenticatedRequest, res: Response) {
       createdAt: q.createdAt,
     }));
 
-    res.json({ quizzes: formatted });
+    const responseData = { quizzes: formatted };
+    appCache.set(cacheKey, responseData, 30000);
+    res.json(responseData);
   } catch (error: any) {
     console.error('[QuizController] List quizzes error:', error);
     res.status(500).json({ error: 'Failed to fetch quizzes.' });
@@ -278,6 +287,12 @@ export async function submitQuizAttempt(req: AuthenticatedRequest, res: Response
       linkUrl: `/dashboard/teacher/quizzes`,
     }).catch((err) => console.error('[QuizAttempt] Error notifying professor:', err));
 
+    // Invalidate dashboard caches on quiz submission
+    appCache.invalidatePattern('teacher:');
+    appCache.invalidatePattern('analytics:');
+    appCache.invalidatePattern('courses:');
+    appCache.invalidatePattern('quizzes:');
+
     res.status(201).json({
       message: 'Quiz evaluated successfully.',
       attempt: {
@@ -343,6 +358,11 @@ export async function createQuiz(req: AuthenticatedRequest, res: Response) {
       relatedResourceId: quiz.id,
       linkUrl: `/dashboard/courses/${courseId}`,
     }).catch((err) => console.error('[QuizCreate] Error notifying students:', err));
+
+    // Invalidate caches
+    appCache.invalidatePattern('quizzes:');
+    appCache.invalidatePattern('courses:');
+    appCache.invalidatePattern('teacher:');
 
     res.status(201).json({
       message: 'Quiz created successfully.',
@@ -437,6 +457,11 @@ export async function generateQuiz(req: AuthenticatedRequest, res: Response) {
         quizzes: missingRes.quizzes,
       });
     }
+
+    // Invalidate caches
+    appCache.invalidatePattern('quizzes:');
+    appCache.invalidatePattern('courses:');
+    appCache.invalidatePattern('teacher:');
 
     res.status(201).json({
       message: `Generated ${missingRes.processedCount} quizzes for course materials.`,

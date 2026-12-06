@@ -237,14 +237,20 @@ function synthesizeAcademicSummary(
     pageChunksMap.get(c.pageNumber)!.push(c.content);
   }
 
-  // Extract representative key excerpts
+  // Extract full key sections without truncation or ellipsis
   const keySections: Array<{ page: number; excerpt: string }> = [];
   for (const [page, texts] of pageChunksMap.entries()) {
-    const combined = texts.join(' ').replace(/\s+/g, ' ').trim();
-    if (combined.length > 80) {
+    const cleanContent = texts
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0)
+      .join('\n\n')
+      .replace(/[ \t]+/g, ' ')
+      .trim();
+
+    if (cleanContent.length > 30) {
       keySections.push({
         page,
-        excerpt: combined.slice(0, 320) + (combined.length > 320 ? '...' : ''),
+        excerpt: cleanContent,
       });
     }
   }
@@ -259,13 +265,13 @@ function synthesizeAcademicSummary(
     }
 
     md += `## Main Topics Covered\n\n`;
-    for (const sec of keySections.slice(0, 5)) {
-      md += `* **Topic (Page ${sec.page}):** ${sec.excerpt}\n`;
+    for (const sec of keySections) {
+      md += `* **Topic (Page ${sec.page}):**\n${sec.excerpt}\n\n`;
     }
 
     if (elements.definitions.length > 0) {
       md += `\n## Core Terminology\n\n`;
-      for (const d of elements.definitions.slice(0, 4)) {
+      for (const d of elements.definitions.slice(0, 8)) {
         md += `* **${d.term}** *(Page ${d.page})*: ${d.definition}\n`;
       }
     }
@@ -283,26 +289,26 @@ function synthesizeAcademicSummary(
     md += `> **High-Yield Revision Guide** | Source: \`${fileName}\` (${pagesCitation})\n\n`;
 
     md += `## High-Yield Topics for the Exam\n\n`;
-    for (let i = 0; i < Math.min(keySections.length, 4); i++) {
+    for (let i = 0; i < keySections.length; i++) {
       const sec = keySections[i];
-      md += `### ${i + 1}. Topic Analysis (Page ${sec.page})\n`;
+      md += `### ${i + 1}. Topic Analysis (Page ${sec.page})\n\n`;
       md += `${sec.excerpt}\n\n`;
     }
 
     md += `## Definitions to Memorize\n\n`;
     if (elements.definitions.length > 0) {
-      for (const def of elements.definitions.slice(0, 6)) {
+      for (const def of elements.definitions.slice(0, 8)) {
         md += `* **${def.term}** *(Page ${def.page})*: ${def.definition}\n`;
       }
     } else {
-      for (const sec of keySections.slice(0, 3)) {
-        md += `* **Key Rule (Page ${sec.page}):** ${sec.excerpt.slice(0, 140)}...\n`;
+      for (const sec of keySections.slice(0, 5)) {
+        md += `* **Key Rule (Page ${sec.page}):** ${sec.excerpt}\n\n`;
       }
     }
 
     if (elements.codeBlocks.length > 0) {
       md += `\n## Important Code Syntax & Queries\n\n`;
-      for (const cb of elements.codeBlocks.slice(0, 2)) {
+      for (const cb of elements.codeBlocks.slice(0, 3)) {
         md += `#### ${cb.title}\n\`\`\`sql\n${cb.code}\n\`\`\`\n\n`;
       }
     }
@@ -330,18 +336,18 @@ function synthesizeAcademicSummary(
     md += `## Everyday Analogy & Core Ideas\n\n`;
     if (keySections.length > 0) {
       md += `### 1. The Big Picture (Page ${keySections[0].page})\n`;
-      md += `In simple terms: *${keySections[0].excerpt}*\n\n`;
+      md += `In simple terms:\n${keySections[0].excerpt}\n\n`;
       md += `*Analogy:* Imagine you are organizing an interactive library. Everything needs a unique place, a clear label, and a fast way to locate it when needed.\n\n`;
     }
 
     if (keySections.length > 1) {
       md += `### 2. How the Pieces Fit Together (Page ${keySections[1].page})\n`;
-      md += `*${keySections[1].excerpt}*\n\n`;
+      md += `${keySections[1].excerpt}\n\n`;
     }
 
     md += `## Technical Terms Translated into Plain English\n\n`;
     if (elements.definitions.length > 0) {
-      for (const def of elements.definitions.slice(0, 5)) {
+      for (const def of elements.definitions.slice(0, 6)) {
         md += `* **${def.term}**: ${def.definition} *(Reference: Page ${def.page})*\n`;
       }
     } else {
@@ -372,9 +378,9 @@ function synthesizeAcademicSummary(
   md += `Extracted page-by-page across ${pagesList.length} verified pages with authentic reading order preservation.\n\n`;
 
   md += `## 2. Detailed Topic Analysis\n\n`;
-  for (let i = 0; i < Math.min(keySections.length, 6); i++) {
+  for (let i = 0; i < keySections.length; i++) {
     const sec = keySections[i];
-    md += `### Section 2.${i + 1}: Core Mechanics — Page ${sec.page}\n\n`;
+    md += `### Section 2.${i + 1}: Topic Analysis — Page ${sec.page}\n\n`;
     md += `${sec.excerpt}\n\n`;
   }
 
@@ -382,7 +388,7 @@ function synthesizeAcademicSummary(
     md += `## 3. Important Definitions & Terminology\n\n`;
     md += `| Term | Formal Definition | Source Page |\n`;
     md += `| :--- | :--- | :--- |\n`;
-    for (const d of elements.definitions.slice(0, 8)) {
+    for (const d of elements.definitions.slice(0, 10)) {
       md += `| **${d.term}** | ${d.definition.replace(/\|/g, '\\|')} | Page ${d.page} |\n`;
     }
     md += `\n`;
@@ -390,7 +396,7 @@ function synthesizeAcademicSummary(
 
   if (elements.codeBlocks.length > 0) {
     md += `## 4. Technical Syntax & Practical Examples\n\n`;
-    for (const cb of elements.codeBlocks.slice(0, 3)) {
+    for (const cb of elements.codeBlocks.slice(0, 4)) {
       md += `#### ${cb.title}\n\n\`\`\`sql\n${cb.code}\n\`\`\`\n\n`;
     }
   }

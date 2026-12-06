@@ -69,6 +69,25 @@ export default function TeacherDashboardPage() {
   // Active three-dot menu ID
   const [activeCourseMenuId, setActiveCourseMenuId] = useState<string | null>(null);
 
+  // Hydrate instantly from cache on mount (Stale-While-Revalidate)
+  useEffect(() => {
+    try {
+      const cached = localStorage.getItem('eduflow_teacher_dashboard_cache');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (parsed.data) {
+          setData(parsed.data);
+          setLoading(false);
+        }
+        if (parsed.timeline) {
+          setTimeline(parsed.timeline);
+        }
+      }
+    } catch (e) {
+      // ignore JSON parse errors
+    }
+  }, []);
+
   // Close course dropdown when clicking outside
   useEffect(() => {
     const handleCloseMenu = () => setActiveCourseMenuId(null);
@@ -147,20 +166,35 @@ export default function TeacherDashboardPage() {
   const loadDashboard = async () => {
     try {
       setRefreshing(true);
-      const [res, timeRes] = await Promise.all([
-        teacherApi.getDashboard(),
-        assignmentApi.getTimeline(),
-      ]);
-      if (res.success) {
-        setData(res.data);
-      }
-      if (timeRes.success) {
-        setTimeline(timeRes.data.timeline);
-      }
+      teacherApi.getDashboard().then((res) => {
+        if (res.success) {
+          setData(res.data);
+          setLoading(false);
+          try {
+            const cached = JSON.parse(localStorage.getItem('eduflow_teacher_dashboard_cache') || '{}');
+            localStorage.setItem(
+              'eduflow_teacher_dashboard_cache',
+              JSON.stringify({ ...cached, data: res.data })
+            );
+          } catch (e) {}
+        }
+      }).catch(console.error);
+
+      assignmentApi.getTimeline().then((timeRes) => {
+        if (timeRes.success) {
+          setTimeline(timeRes.data.timeline);
+          try {
+            const cached = JSON.parse(localStorage.getItem('eduflow_teacher_dashboard_cache') || '{}');
+            localStorage.setItem(
+              'eduflow_teacher_dashboard_cache',
+              JSON.stringify({ ...cached, timeline: timeRes.data.timeline })
+            );
+          } catch (e) {}
+        }
+      }).catch(console.error);
     } catch (err) {
       console.error('Failed to load teacher dashboard:', err);
     } finally {
-      setLoading(false);
       setRefreshing(false);
     }
   };
@@ -184,7 +218,7 @@ export default function TeacherDashboardPage() {
     }
   };
 
-  if (isLoading || loading || !data) {
+  if (isLoading || !data) {
     return (
       <AppLayout>
         <div className="min-h-screen flex items-center justify-center text-gray-400">

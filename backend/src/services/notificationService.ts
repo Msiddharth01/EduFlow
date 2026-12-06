@@ -1,5 +1,6 @@
 import { prisma } from '../config/db.js';
 import { NotificationType } from '@prisma/client';
+import { appCache } from '../utils/cache.js';
 
 export interface CreateNotificationParams {
   recipientUserId: string;
@@ -16,6 +17,7 @@ export interface CreateNotificationParams {
  */
 export async function createNotification(params: CreateNotificationParams) {
   try {
+    appCache.invalidatePattern('notifications:');
     return await prisma.notification.create({
       data: {
         recipientUserId: params.recipientUserId,

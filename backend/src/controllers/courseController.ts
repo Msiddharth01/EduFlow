@@ -6,6 +6,7 @@ import { AuthenticatedRequest } from '../middleware/authMiddleware.js';
 import { notifyCourseProfessors, notifyEnrolledStudents } from '../services/notificationService.js';
 import { NotificationType } from '@prisma/client';
 import { deletePdfFromStorage, isSupabaseConfigured, DEFAULT_BUCKET } from '../services/supabaseStorageService.js';
+import { appCache } from '../utils/cache.js';
 
 export async function createCourse(req: AuthenticatedRequest, res: Response) {
   try {
@@ -40,6 +41,9 @@ export async function createCourse(req: AuthenticatedRequest, res: Response) {
       },
     });
 
+    appCache.invalidatePattern('courses:');
+    appCache.invalidatePattern('teacher:');
+
     res.status(201).json({
       message: 'Course created successfully.',
       course,
@@ -53,6 +57,11 @@ export async function createCourse(req: AuthenticatedRequest, res: Response) {
 export async function listUserCourses(req: AuthenticatedRequest, res: Response) {
   try {
     const userId = req.user!.id;
+    const cacheKey = `courses:list:${userId}`;
+    const cached = appCache.get(cacheKey);
+    if (cached) {
+      return res.json(cached);
+    }
 
     const enrollments = await prisma.enrollment.findMany({
       where: { userId },
@@ -136,7 +145,9 @@ export async function listUserCourses(req: AuthenticatedRequest, res: Response) 
       };
     });
 
-    res.json({ courses });
+    const responseData = { courses };
+    appCache.set(cacheKey, responseData, 30000); // 30s cache
+    res.json(responseData);
   } catch (error: any) {
     console.error('List courses error:', error);
     res.status(500).json({ error: 'Internal server error while fetching courses.' });
@@ -194,6 +205,9 @@ export async function enrollInCourse(req: AuthenticatedRequest, res: Response) {
       console.error('[Enrollment] Error notifying professors of new enrollment:', notifErr);
     });
 
+    appCache.invalidatePattern('courses:');
+    appCache.invalidatePattern('teacher:');
+
     res.status(201).json({
       message: `Enrolled successfully in ${course.title} (${course.code}).`,
       enrollment,
@@ -207,6 +221,11 @@ export async function enrollInCourse(req: AuthenticatedRequest, res: Response) {
 export async function getCourseDetails(req: AuthenticatedRequest, res: Response) {
   try {
     const courseId = req.params.courseId as string;
+    const cacheKey = `courses:details:${courseId}:${req.user!.id}`;
+    const cached = appCache.get(cacheKey);
+    if (cached) {
+      return res.json(cached);
+    }
 
     // Check if user is enrolled
     const enrollment = await prisma.enrollment.findUnique({
@@ -264,13 +283,15 @@ export async function getCourseDetails(req: AuthenticatedRequest, res: Response)
 
     const prof = course.enrollments[0]?.user?.name || 'Prof. Faculty';
 
-    res.json({
+    const responseData = {
       course: {
         ...course,
         professor: prof,
       },
       userRole: enrollment ? enrollment.role : req.user!.role,
-    });
+    };
+    appCache.set(cacheKey, responseData, 30000);
+    res.json(responseData);
   } catch (error: any) {
     console.error('Get course details error:', error);
     res.status(500).json({ error: 'Internal server error while fetching course details.' });
@@ -350,6 +371,9 @@ export async function updateCourse(req: AuthenticatedRequest, res: Response) {
       console.error('[CourseUpdate] Failed to send update notification:', notifErr);
     });
 
+    appCache.invalidatePattern('courses:');
+    appCache.invalidatePattern('teacher:');
+
     res.json({
       message: 'Course updated successfully.',
       course: updatedCourse,
@@ -422,6 +446,9 @@ export async function deleteCourse(req: AuthenticatedRequest, res: Response) {
     });
 
     console.log(`[DeleteCourse] Course '${course.title}' (${course.code}, ID: ${courseId}) permanently deleted.`);
+
+    appCache.invalidatePattern('courses:');
+    appCache.invalidatePattern('teacher:');
 
     res.json({
       message: `Course '${course.title}' (${course.code}) was permanently deleted.`,

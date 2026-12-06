@@ -2,6 +2,16 @@ import { Response } from 'express';
 import { prisma } from '../config/db.js';
 import { AuthenticatedRequest } from '../middleware/authMiddleware.js';
 import { queryOllama, getOllamaEmbedding, checkOllamaStatus, OLLAMA_BASE_URL } from '../services/ollamaService.js';
+import { queryGeminiTutor } from '../services/geminiService.js';
+import {
+  AI_TUTOR_SYSTEM_PROMPT,
+  buildTutorPrompt,
+  synthesizePedagogicalAnswer,
+  expandSearchTerms,
+  TutorPassage,
+} from '../services/tutorSynthesizer.js';
+
+export { AI_TUTOR_SYSTEM_PROMPT };
 
 const STOP_WORDS = new Set([
   'a', 'about', 'above', 'after', 'again', 'all', 'am', 'an', 'and', 'any', 'are', 'as', 'at',
@@ -85,13 +95,7 @@ export async function askTutor(req: AuthenticatedRequest, res: Response) {
     const meaningfulKeywords = rawTokens.filter((token: string) => !STOP_WORDS.has(token) && token.length > 1);
 
     // 1. Try semantic pgvector search if embedding model is active
-    let topPassages: Array<{
-      materialTitle: string;
-      fileName: string;
-      pageNumber: number;
-      content: string;
-      score?: number;
-    }> = [];
+    let topPassages: TutorPassage[] = [];
 
     const queryVec = await getOllamaEmbedding(question.trim());
     if (queryVec && Array.isArray(queryVec) && queryVec.length === 768) {
@@ -124,7 +128,7 @@ export async function askTutor(req: AuthenticatedRequest, res: Response) {
       }
     }
 
-    // 2. Lexical / Keyword retrieval fallback if vector returned no matches
+    // 2. Lexical / Keyword retrieval fallback (top-k = 4 for comprehensive multi-slide coverage)
     if (topPassages.length === 0) {
       const chunks = await prisma.documentChunk.findMany({
         where: {
@@ -145,47 +149,58 @@ export async function askTutor(req: AuthenticatedRequest, res: Response) {
         take: 60,
       });
 
-      console.log(`[AITutor] Lexical query tokens: [${rawTokens.join(', ')}]. Filtered keywords: [${meaningfulKeywords.join(', ')}]`);
+      const searchTerms = expandSearchTerms(meaningfulKeywords);
+      console.log(`[AITutor] Lexical query tokens: [${rawTokens.join(', ')}]. Expanded terms: [${searchTerms.join(', ')}]`);
 
-      let scoredPassages: Array<{
-        materialTitle: string;
-        fileName: string;
-        pageNumber: number;
-        content: string;
-        score: number;
-      }> = [];
+      let scoredPassages: Array<TutorPassage & { score: number }> = [];
 
-      if (meaningfulKeywords.length > 0) {
+      if (searchTerms.length > 0) {
         scoredPassages = chunks.map((chunk) => {
           const lower = chunk.content.toLowerCase();
           const titleLower = chunk.material.title.toLowerCase();
           let score = 0;
+          let matchedTerms = 0;
 
-          meaningfulKeywords.forEach((term: string) => {
-            // Count occurrences
-            const regex = new RegExp(`\\b${term}`, 'gi');
-            const matches = lower.match(regex);
-            if (matches) {
-              score += matches.length * 4;
-            } else if (lower.includes(term)) {
-              score += 2;
+          searchTerms.forEach((term: string) => {
+            if (lower.includes(term)) {
+              matchedTerms++;
+              const count = lower.split(term).length - 1;
+              score += count * (term.length > 3 ? 5 : 3);
             }
             if (titleLower.includes(term)) {
-              score += 3;
+              score += 4;
             }
           });
+
+          // Significant boost for calculation / formula density
+          if (
+            lower.includes('formula') ||
+            lower.includes('fpa=') ||
+            lower.includes('fpa =') ||
+            lower.includes('caf') ||
+            lower.includes('ufp') ||
+            lower.includes('calculation') ||
+            lower.includes('calculate')
+          ) {
+            score += 20;
+          }
+
+          if (matchedTerms >= 2) {
+            score *= (1 + matchedTerms * 0.45);
+          }
 
           return {
             materialTitle: chunk.material.title,
             fileName: chunk.material.fileName,
             pageNumber: chunk.pageNumber,
+            chunkIndex: chunk.chunkIndex,
             content: chunk.content,
-            score,
+            score: Math.round(score),
           };
         });
 
         scoredPassages.sort((a, b) => b.score - a.score);
-        const topScored = scoredPassages.filter((s) => s.score > 0).slice(0, 3);
+        const topScored = scoredPassages.filter((s) => s.score > 0).slice(0, 4);
 
         if (topScored.length > 0) {
           topPassages = topScored;
@@ -193,71 +208,69 @@ export async function askTutor(req: AuthenticatedRequest, res: Response) {
         }
       }
 
-      // If no keyword matches found, or question was an exploratory / overview query (e.g. "explain me this pdf")
+      // If no keyword matches found, or question was an exploratory / overview query
       if (topPassages.length === 0) {
         console.log(`[AITutor] Overview or exploratory query. Returning primary introductory document chunks.`);
-        const overviewChunks = chunks.slice(0, 3);
+        const overviewChunks = chunks.slice(0, 4);
         topPassages = overviewChunks.map((c) => ({
           materialTitle: c.material.title,
           fileName: c.material.fileName,
           pageNumber: c.pageNumber,
+          chunkIndex: c.chunkIndex,
           content: c.content,
           score: 1,
         }));
       }
     }
 
-    // Prepare verified citations
+    // Prepare verified citations cleanly formatted as single-line references
     const citations = topPassages.map((p) => ({
       documentTitle: p.materialTitle,
       fileName: p.fileName,
       pageNumber: p.pageNumber,
-      snippet: p.content.slice(0, 180) + '...',
+      snippet: p.content.slice(0, 180).replace(/[\r\n]+/g, ' ').trim() + '...',
     }));
 
-    const contextText = topPassages
-      .map((p) => `[Source: ${p.materialTitle}, Page ${p.pageNumber}]\n${p.content}`)
-      .join('\n\n');
-
-    // 3. Try Ollama LLM synthesis
+    // 3. Generate tutor answer via Google Gemini API (@google/genai)
     let aiAnswer: string | null = null;
+    let isGeminiActive = false;
     let isOllamaActive = false;
 
-    if (contextText) {
-      const systemPrompt = `You are a helpful college AI Tutor. Answer the student's question accurately using ONLY the provided course material passages. If the passage does not contain the answer, say so honestly. Always refer to relevant pages.`;
-      const prompt = `Context Material:\n${contextText}\n\nStudent Question: ${question}`;
+    if (topPassages.length > 0) {
       try {
-        aiAnswer = await queryOllama(prompt, systemPrompt);
+        aiAnswer = await queryGeminiTutor(question, topPassages);
         if (aiAnswer) {
-          isOllamaActive = true;
-          console.log(`[AITutor] Generated synthesis answer via Ollama model.`);
+          isGeminiActive = true;
+          console.log(`[AITutor] Generated synthesis answer via Google Gemini API.`);
         }
-      } catch (ollamaErr: any) {
-        console.warn(`[AITutor] Ollama query failed: ${ollamaErr.message}`);
+      } catch (geminiErr: any) {
+        console.warn(`[AITutor] Gemini generation failed: ${geminiErr?.message || geminiErr}`);
+      }
+
+      // Fallback to Ollama if Gemini is unavailable or unconfigured
+      if (!aiAnswer) {
+        const { prompt, systemPrompt } = buildTutorPrompt(question, topPassages);
+        try {
+          aiAnswer = await queryOllama(prompt, systemPrompt);
+          if (aiAnswer) {
+            isOllamaActive = true;
+            console.log(`[AITutor] Generated synthesis answer via Ollama model.`);
+          }
+        } catch (ollamaErr: any) {
+          console.warn(`[AITutor] Ollama query failed: ${ollamaErr.message}`);
+        }
       }
     }
 
-    // 4. Honest, authentic direct synthesis if Ollama is offline or not installed
+    // 4. Structured pedagogical synthesis when both external LLMs are offline or unconfigured
     if (!aiAnswer) {
-      if (topPassages.length > 0) {
-        const isOverview = !meaningfulKeywords || meaningfulKeywords.length === 0;
-        const headerTitle = isOverview
-          ? `### Document Overview: ${topPassages[0].materialTitle}`
-          : `### Verified Course Material Answer: "${question}"`;
-
-        const sections = topPassages
-          .map((p, idx) => `**Excerpt ${idx + 1} (${p.materialTitle} — Page ${p.pageNumber}):**\n> ${p.content.trim()}`)
-          .join('\n\n');
-
-        aiAnswer = `${headerTitle}\n\nHere are the verified passages retrieved from your uploaded course document (**${topPassages[0].fileName}**):\n\n${sections}\n\n*(Note: Retrieved directly from authentic course document chunks without AI hallucination. To enable conversational synthesis, launch \`ollama serve\`.)*`;
-      } else {
-        aiAnswer = `No specific matching passages found in the uploaded course materials for "${question}". Please verify that your professor has uploaded the corresponding lecture slides or PDF notes.`;
-      }
+      aiAnswer = synthesizePedagogicalAnswer(question, topPassages);
     }
 
     res.json({
       answer: aiAnswer,
       citations,
+      geminiActive: isGeminiActive,
       ollamaActive: isOllamaActive,
     });
   } catch (error: any) {

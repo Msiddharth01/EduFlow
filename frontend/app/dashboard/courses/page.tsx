@@ -15,6 +15,29 @@ export default function CoursesListPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
 
+  // Hydrate instantly from cache on mount (Stale-While-Revalidate)
+  useEffect(() => {
+    try {
+      const cached = localStorage.getItem('eduflow_courses_list_cache');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setCourses(parsed);
+          setLoading(false);
+        }
+      } else {
+        const studentDash = localStorage.getItem('eduflow_student_dashboard_cache');
+        if (studentDash) {
+          const parsed = JSON.parse(studentDash);
+          if (Array.isArray(parsed.courses) && parsed.courses.length > 0) {
+            setCourses(parsed.courses);
+            setLoading(false);
+          }
+        }
+      }
+    } catch (e) {}
+  }, []);
+
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showEnrollModal, setShowEnrollModal] = useState(false);
   const [courseForm, setCourseForm] = useState({ code: '', title: '', description: '' });
@@ -26,9 +49,14 @@ export default function CoursesListPage() {
   }, [user, isLoading, router]);
 
   const fetchCourses = async () => {
-    setLoading(true);
+    if (courses.length === 0) setLoading(true);
     const res = await courseApi.list();
-    if (res.success) setCourses(res.data.courses);
+    if (res.success) {
+      setCourses(res.data.courses);
+      try {
+        localStorage.setItem('eduflow_courses_list_cache', JSON.stringify(res.data.courses));
+      } catch (e) {}
+    }
     setLoading(false);
   };
 

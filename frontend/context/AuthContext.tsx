@@ -36,7 +36,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setToken(storedToken);
       authApi.getMe().then((res) => {
         if (res.success) {
-          setUser(res.data.user);
+          setUser((prev) => {
+            if (
+              prev &&
+              prev.id === res.data.user.id &&
+              prev.name === res.data.user.name &&
+              prev.email === res.data.user.email &&
+              prev.role === res.data.user.role &&
+              prev.profileImage === res.data.user.profileImage
+            ) {
+              return prev; // Preserve identity to prevent redundant useEffect re-triggers
+            }
+            return res.data.user;
+          });
           localStorage.setItem('user', JSON.stringify(res.data.user));
         } else {
           localStorage.removeItem('token');

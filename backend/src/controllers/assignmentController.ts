@@ -14,6 +14,7 @@ import {
   notifyCourseProfessors,
 } from '../services/notificationService.js';
 import { NotificationType, Role } from '@prisma/client';
+import { appCache } from '../utils/cache.js';
 import {
   uploadPdfToStorage,
   deletePdfFromStorage,
@@ -236,6 +237,9 @@ export async function createAssignment(req: AuthenticatedRequest, res: Response)
     console.log(
       `[Assignment] Created assignment '${assignment.title}' in course ${course.code} (Status: ${assignment.status}) by ${req.user!.email}.`
     );
+
+    appCache.invalidatePattern('timeline:');
+    appCache.invalidatePattern('teacher:');
 
     res.status(201).json({
       message: 'Assignment created successfully.',
@@ -1003,6 +1007,9 @@ export async function submitAssignment(req: AuthenticatedRequest, res: Response)
       `[Assignment] Student ${studentName} (${studentId}) submitted assignment '${assignment.title}'. Timing: ${timing.timingDescription}`
     );
 
+    appCache.invalidatePattern('timeline:');
+    appCache.invalidatePattern('teacher:');
+
     res.status(200).json({
       message: timing.timingDescription,
       submission: {
@@ -1124,6 +1131,12 @@ export async function getTimeline(req: AuthenticatedRequest, res: Response) {
     const userRole = req.user!.role;
     const now = new Date();
 
+    const cacheKey = `timeline:${userId}`;
+    const cached = appCache.get(cacheKey);
+    if (cached) {
+      return res.json(cached);
+    }
+
     if (userRole === Role.PROFESSOR) {
       // Professor timeline: courses they teach
       const professorCourses = await prisma.enrollment.findMany({
@@ -1201,10 +1214,12 @@ export async function getTimeline(req: AuthenticatedRequest, res: Response) {
         };
       });
 
-      return res.json({
+      const profResult = {
         timeline: timelineItems,
         isProfessor: true,
-      });
+      };
+      appCache.set(cacheKey, profResult, 30000); // 30s cache
+      return res.json(profResult);
     }
 
     // Student timeline: courses student is enrolled in
@@ -1276,10 +1291,12 @@ export async function getTimeline(req: AuthenticatedRequest, res: Response) {
       };
     });
 
-    res.json({
+    const studentResult = {
       timeline: timelineItems,
       isProfessor: false,
-    });
+    };
+    appCache.set(cacheKey, studentResult, 30000); // 30s cache
+    res.json(studentResult);
   } catch (error: any) {
     console.error('[Assignment] Timeline error:', error);
     res.status(500).json({ error: error.message || 'Failed to fetch assignment timeline.' });

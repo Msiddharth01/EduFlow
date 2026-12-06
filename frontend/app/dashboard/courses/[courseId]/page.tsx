@@ -48,6 +48,7 @@ import {
   ClipboardList,
 } from 'lucide-react';
 import MarkdownRenderer from '@/components/MarkdownRenderer';
+import TutorMarkdownMessage from '@/components/TutorMarkdownMessage';
 
 function CourseWorkspaceContent() {
   const { courseId } = useParams<{ courseId: string }>();
@@ -58,6 +59,31 @@ function CourseWorkspaceContent() {
   const [course, setCourse] = useState<CourseDetails | null>(null);
   const [userRole, setUserRole] = useState<string>('STUDENT');
   const [loading, setLoading] = useState(true);
+
+  // Hydrate instantly from cache on mount (Stale-While-Revalidate)
+  useEffect(() => {
+    if (!courseId) return;
+    try {
+      const cached = localStorage.getItem(`eduflow_course_${courseId}`);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (parsed.course) {
+          setCourse(parsed.course);
+          setUserRole(parsed.userRole || 'STUDENT');
+          setLoading(false);
+          if (parsed.course.materials?.length > 0 && !selectedMaterialForSplit) {
+            const firstMat = parsed.course.materials[0];
+            setSelectedMaterialForSplit(firstMat);
+            setTutorMaterialFilter(firstMat.id);
+            setSummaryMaterialId(firstMat.id);
+          }
+        }
+        if (parsed.quizzes && Array.isArray(parsed.quizzes)) {
+          setCourseQuizzes(parsed.quizzes);
+        }
+      }
+    } catch (e) {}
+  }, [courseId]);
   const [activeTab, setActiveTab] = useState<
     'overview' | 'materials' | 'assignments' | 'tutor' | 'summaries' | 'quizzes' | 'progress' | 'roster' | 'analytics'
   >(() => {
@@ -228,7 +254,9 @@ function CourseWorkspaceContent() {
 
   const loadCourse = async () => {
     if (!courseId) return;
-    setLoading(true);
+    if (!course) {
+      setLoading(true);
+    }
     const res = await courseApi.get(courseId);
     if (res.success) {
       setCourse(res.data.course);
@@ -239,6 +267,17 @@ function CourseWorkspaceContent() {
         setTutorMaterialFilter(firstMat.id);
         setSummaryMaterialId(firstMat.id);
       }
+      try {
+        const prev = JSON.parse(localStorage.getItem(`eduflow_course_${courseId}`) || '{}');
+        localStorage.setItem(
+          `eduflow_course_${courseId}`,
+          JSON.stringify({
+            ...prev,
+            course: res.data.course,
+            userRole: res.data.userRole,
+          })
+        );
+      } catch (e) {}
     }
     setLoading(false);
   };
@@ -247,7 +286,19 @@ function CourseWorkspaceContent() {
     if (!courseId) return;
     setQuizLoading(true);
     const res = await quizApi.list(courseId);
-    if (res.success) setCourseQuizzes(res.data.quizzes);
+    if (res.success) {
+      setCourseQuizzes(res.data.quizzes);
+      try {
+        const prev = JSON.parse(localStorage.getItem(`eduflow_course_${courseId}`) || '{}');
+        localStorage.setItem(
+          `eduflow_course_${courseId}`,
+          JSON.stringify({
+            ...prev,
+            quizzes: res.data.quizzes,
+          })
+        );
+      } catch (e) {}
+    }
     setQuizLoading(false);
   };
 
@@ -1101,7 +1152,11 @@ function CourseWorkspaceContent() {
                             : 'bg-[var(--bg-subtle)] text-[var(--text-main)] border border-[var(--border-color)] rounded-bl-none shadow-xs'
                         }`}
                       >
-                        <div className="whitespace-pre-wrap">{msg.content}</div>
+                        {msg.role === 'assistant' ? (
+                          <TutorMarkdownMessage content={msg.content} />
+                        ) : (
+                          <div className="whitespace-pre-wrap">{msg.content}</div>
+                        )}
 
                         {/* Source Citations */}
                         {msg.citations && msg.citations.length > 0 && (

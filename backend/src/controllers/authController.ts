@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import { prisma } from '../config/db.js';
 import { AuthenticatedRequest } from '../middleware/authMiddleware.js';
 import { Role } from '@prisma/client';
+import { appCache } from '../utils/cache.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'capstone_super_secret_jwt_key_2026';
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
@@ -132,6 +133,12 @@ export async function getMe(req: AuthenticatedRequest, res: Response) {
       return res.status(401).json({ error: 'Unauthorized.' });
     }
 
+    const cacheKey = `user:me:${req.user.id}`;
+    const cachedUser = appCache.get(cacheKey);
+    if (cachedUser) {
+      return res.json({ user: cachedUser });
+    }
+
     const user = await prisma.user.findUnique({
       where: { id: req.user.id },
       select: {
@@ -141,17 +148,6 @@ export async function getMe(req: AuthenticatedRequest, res: Response) {
         role: true,
         profileImage: true,
         createdAt: true,
-        loginActivity: {
-          select: {
-            firstAccessAt: true,
-            lastAccessAt: true,
-          },
-        },
-        enrollments: {
-          include: {
-            course: true,
-          },
-        },
       },
     });
 
@@ -159,6 +155,7 @@ export async function getMe(req: AuthenticatedRequest, res: Response) {
       return res.status(404).json({ error: 'User not found.' });
     }
 
+    appCache.set(cacheKey, user, 60000); // 60s cache
     res.json({ user });
   } catch (error: any) {
     console.error('getMe error:', error);
